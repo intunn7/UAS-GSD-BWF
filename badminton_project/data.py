@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
@@ -170,8 +171,135 @@ def write_quality_report(quality: dict[str, Any], path: str | Path) -> None:
     Path(path).write_text(json.dumps(quality, indent=2, ensure_ascii=False) + "\n")
 
 
-def load_historical_country_map(directory: str | Path) -> dict[str, str]:
-    """Return unambiguous nationality codes from the historical doubles files."""
+def load_historical_doubles(directory: str | Path) -> pd.DataFrame:
+    """Convert the three archive-3 doubles files to the matches.csv schema."""
+    player_columns = (
+        "team_one_player_one", "team_one_player_two",
+        "team_two_player_one", "team_two_player_two",
+    )
+    score_columns = ("game_1_score", "game_2_score", "game_3_score")
+    countries = ("t1_p1_country_raw", "t1_p2_country_raw", "t2_p1_country_raw", "t2_p2_country_raw")
+    rounds = {
+        "Qualification quarter final": "Q Qual. QF",
+        "Qualification round of 16": "Q Qual. R16",
+        "Round of 32": "R32",
+        "Round of 16": "R16",
+        "Quarter final": "QF",
+        "Semi final": "SF",
+        "Round 1": "R1",
+        "Round 2": "R2",
+        "Round 3": "R3",
+    }
+    frames = []
+    for discipline in DISCIPLINES:
+        path = Path(directory) / f"{discipline.lower()}.csv"
+        raw = pd.read_csv(path)
+        required = {"date", "tournament", "tournament_type", "round", "discipline", "winner",
+                    *player_columns, *score_columns}
+        if missing := required - set(raw.columns):
+            raise ValueError(f"{path}: kolom wajib hilang: {sorted(missing)}")
+        if not raw["discipline"].astype(str).str.strip().str.upper().eq(discipline).all():
+            raise ValueError(f"{path}: nomor pertandingan harus {discipline}.")
+
+        frame = raw[["tournament", "round", "winner"]].copy()
+        frame["date"] = pd.to_datetime(raw["date"], format="%d-%m-%Y", errors="coerce")
+        frame["discipline"] = discipline
+        frame["tier"] = raw["tournament_type"]
+        frame["round"] = raw["round"].replace(rounds)
+        frame["host_location"] = raw.get("country")
+        for side, (first, second) in enumerate((player_columns[:2], player_columns[2:]), 1):
+            a, b = raw[first].astype("string").str.strip(), raw[second].astype("string").str.strip()
+            frame[f"team{side}"] = (a + " / " + b).where(a.ne("") & b.ne(""))
+        frame["score"] = raw[list(score_columns)].apply(
+            lambda games: " ".join(games.dropna().astype(str)), axis=1
+        )
+        for column, player in zip(countries, player_columns):
+            frame[column] = raw.get(f"{player}_nationality")
+        frame["sumber_data"] = f"archive-3/{path.name}"
+        frames.append(frame)
+    return pd.concat(frames, ignore_index=True)
+
+
+def recover_historical_doubles(
+    archive: pd.DataFrame, reference: pd.DataFrame
+) -> tuple[pd.DataFrame, pd.Series]:
+    """Recover incomplete teams only when an oriented match is uniquely corroborated."""
+    def player_key(name: str) -> tuple[str, ...]:
+        name = re.sub(r"\[\d+\]", "", name)
+        name = unicodedata.normalize("NFKC", name).casefold()
+        return tuple(sorted(re.findall(r"[^\W_]+", name)))
+
+    def team(text: Any) -> tuple[str, str] | None:
+        try:
+            pair = parse_pair(text)
+        except ValueError:
+            return None
+        return pair if player_key(pair[0]) != player_key(pair[1]) else None
+
+    def match_key(date, discipline, first, winner, score):
+        return date, discipline, tuple(sorted(map(player_key, first))), winner, score
+
+    def home(row, column):
+        value = getattr(row, column, None)
+        return None if pd.isna(value) else str(value).strip().casefold() in {"true", "1", "yes"}
+
+    by_match = defaultdict(set)
+    columns = ["date", "discipline", "team1", "team2", "score", "winner"]
+    columns += [c for c in ("team1_at_home", "team2_at_home") if c in reference]
+    for row in reference[columns].drop_duplicates().itertuples(index=False):
+        a, b = team(row.team1), team(row.team2)
+        score = parse_score(row.score)
+        if not a or not b or len(score) < 2 or pd.isna(row.date) or row.winner not in (1, 2):
+            continue
+        ha, hb = home(row, "team1_at_home"), home(row, "team2_at_home")
+        by_match[match_key(row.date, row.discipline, a, row.winner, score)].add((a, b, ha, hb))
+        flipped = tuple((y, x) for x, y in score)
+        by_match[match_key(row.date, row.discipline, b, 3 - row.winner, flipped)].add((b, a, hb, ha))
+
+    recovered = []
+    status = Counter()
+    for row in archive.itertuples(index=False):
+        a, b = team(row.team1), team(row.team2)
+        if not a or row.winner not in (1, 2):
+            status["label_atau_tim_1_tidak_valid"] += 1
+            continue
+        if b:
+            recovered.append(row._asdict())
+            status["susunan_sudah_lengkap"] += 1
+            continue
+        opponent_names = [part.strip() for part in str(row.team2).split("/") if part.strip()]
+        known = set(map(player_key, opponent_names))
+        score = parse_score(row.score)
+        key = match_key(row.date, row.discipline, a, row.winner, score)
+        options = [match for match in by_match.get(key, ()) if known and known <= set(map(player_key, match[1]))]
+        if len(options) != 1:
+            status["tanpa_kecocokan_unik"] += 1
+            continue
+
+        ref_a, ref_b, home_a, home_b = options[0]
+        codes_a = dict(zip(map(player_key, a), (row.t1_p1_country_raw, row.t1_p2_country_raw)))
+        codes_b = dict(zip(map(player_key, opponent_names), (row.t2_p1_country_raw, row.t2_p2_country_raw)))
+        record = row._asdict()
+        record.update(
+            team1=" / ".join(ref_a), team2=" / ".join(ref_b),
+            team1_at_home=home_a, team2_at_home=home_b,
+            t1_p1_country_raw=codes_a.get(player_key(ref_a[0])),
+            t1_p2_country_raw=codes_a.get(player_key(ref_a[1])),
+            t2_p1_country_raw=codes_b.get(player_key(ref_b[0])),
+            t2_p2_country_raw=codes_b.get(player_key(ref_b[1])),
+        )
+        recovered.append(record)
+        status["tim_2_dipulihkan"] += 1
+
+    if not recovered:
+        return archive.iloc[:0].copy(), pd.Series(status, dtype=int)
+    return pd.DataFrame(recovered), pd.Series(status, dtype=int)
+
+
+def load_historical_country_map(
+    directory: str | Path, *, require_consensus: bool = False
+) -> dict[str, str]:
+    """Map names to the leading historical code, optionally requiring all records to agree."""
     root = Path(directory)
     votes: dict[str, Counter[str]] = defaultdict(Counter)
     schemas = (
@@ -197,7 +325,9 @@ def load_historical_country_map(directory: str | Path) -> dict[str, str]:
     country_map: dict[str, str] = {}
     for player, counts in votes.items():
         most_common = counts.most_common()
-        if len(most_common) == 1 or most_common[0][1] > most_common[1][1]:
+        if len(most_common) == 1 or (
+            not require_consensus and most_common[0][1] > most_common[1][1]
+        ):
             country_map[player] = most_common[0][0]
     return country_map
 
