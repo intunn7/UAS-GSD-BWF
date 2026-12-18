@@ -18,8 +18,21 @@ UAS-GSD-BWF/
 
 ## Data
 
-- `matches.csv` berisi riwayat pertandingan dengan kolom seperti tanggal, nomor, turnamen, babak, tim 1, tim 2, pemenang, dan skor. File ini juga memuat nomor tunggal dan tahun-tahun sebelum 2022, tapi yang dipakai hanya ganda (MD, WD, XD) tahun 2022 sampai 2025.
-- `archive-3/` adalah dataset BWF World Tour hasil scraping dari situs resmi BWF (README dan lisensinya ada di folder itu). Isinya hanya dipakai untuk menambah riwayat latih tahun 2018-2021.
+Dataset akhir terdiri atas 20.316 pertandingan ganda BWF, 3.440 pemain, dan 4.229 kombinasi pasangan per nomor. Nomor pertandingan yang dianalisis meliputi ganda putra (MD), ganda putri (WD), dan ganda campuran (XD). Satu baris data merepresentasikan satu pertandingan dengan dua pemain pada setiap tim. Target prediksi adalah peluang Tim 1 menang, dengan label 1 jika Tim 1 menang dan 0 jika Tim 2 menang.
+
+**Tabel 1. Data Latih**
+
+| Sumber data |  Latih | Validasi |   Uji |  Total |
+| ----------- | -----: | -------: | ----: | -----: |
+| matches.csv |  7.798 |    2.149 | 4.129 | 14.076 |
+| md.csv      |  2.288 |        0 |     0 |  2.288 |
+| wd.csv      |  1.839 |        0 |     0 |  1.839 |
+| xd.csv      |  2.113 |        0 |     0 |  2.113 |
+| Total       | 14.038 |    2.149 | 4.129 | 20.316 |
+
+Penelitian berfokus pada pertandingan ganda BWF periode 2022-2025, dengan tambahan riwayat arsip 2018-2021 untuk pelatihan. Pada graf temporal, pemain menjadi simpul, sedangkan sisi menunjukkan riwayat bermain satu tim (PARTNER_WITH), menang (BEAT), dan kalah (LOST_TO). Graf dibentuk pada awal setiap kuartal dari pertandingan dalam 24 bulan sebelumnya, dengan bobot lebih besar untuk laga yang lebih baru.
+
+`archive-3/` adalah dataset BWF World Tour hasil scraping dari situs resmi BWF (README dan lisensinya ada di folder itu).
 
 Ada satu masalah di data arsip: nama pemain pertama tim 2 tercatat dua kali, jadi susunan pasangannya rusak. Di notebook, pasangan ini saya pulihkan dengan mencocokkannya ke `matches.csv` (tanggal, nomor, pemenang, dan skor harus sama). Kalau cocoknya tidak unik, barisnya saya buang. Dari 8.182 baris arsip, 6.240 laga yang bisa dipakai.
 
@@ -48,13 +61,13 @@ Ada juga tes kebocoran data di notebook. Tes ini mengecek bahwa fitur dan sisi g
 
 ## Hasil di data uji 2025
 
-| Model | Log-loss (lebih kecil lebih baik) | Akurasi | AUC |
-|---|---:|---:|---:|
-| Elo | 0,5236 | 73,19% | 0,8145 |
-| Regresi logistik | 0,5085 | 74,11% | 0,8258 |
-| GraphSAGE penuh | 0,5139 | 74,67% | 0,8295 |
-| GraphSAGE tanpa PARTNER_WITH | 0,5194 | 73,99% | 0,8239 |
-| Stacking GraphSAGE + Elo | 0,4937 | 75,47% | 0,8364 |
+| Model                        | Log-loss (lebih kecil lebih baik) | Akurasi |    AUC |
+| ---------------------------- | --------------------------------: | ------: | -----: |
+| Elo                          |                            0,5236 |  73,19% | 0,8145 |
+| Regresi logistik             |                            0,5085 |  74,11% | 0,8258 |
+| GraphSAGE penuh              |                            0,5139 |  74,67% | 0,8295 |
+| GraphSAGE tanpa PARTNER_WITH |                            0,5194 |  73,99% | 0,8239 |
+| Stacking GraphSAGE + Elo     |                            0,4937 |  75,47% | 0,8364 |
 
 Stacking paling bagus, tapi selisihnya dengan model lain tidak besar. GraphSAGE sendiri tidak jauh lebih baik dari regresi logistik. Di notebook ada bootstrap dan uji McNemar untuk melihat apakah selisih ini cukup meyakinkan atau cuma kebetulan.
 
@@ -77,7 +90,3 @@ Notebook akan membuat folder `processed/` berisi tabel bersih, prediksi, metrik,
 - Parameter graf (`TAU` dan `WINDOW_MONTHS`) tidak disetel, hanya memakai nilai awal.
 - Evaluasi 2025 berjalan berurutan, jadi hasil laga yang sudah selesai ikut dipakai untuk laga berikutnya.
 - Analisis sinergi pasangan bersifat deskriptif, belum bisa dibilang sebab-akibat.
-
-## Sumber data
-
-Data di `archive-3/` berasal dari dataset BWF Badminton Tournament and Match Data yang di-scrape dari situs resmi BWF. Pakai sesuai lisensi (lihat `archive-3/LICENSE`) dan sebutkan sumbernya kalau dipakai lagi.
